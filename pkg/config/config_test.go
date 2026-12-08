@@ -28,7 +28,7 @@ func TestLoadDefaults(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if cfg.TimeoutMs != 200 || cfg.Process != 10 || cfg.ScanInterval != 60*time.Second {
+	if cfg.TimeoutMs != 200 || cfg.Process != 10 || cfg.NodeProcess != 4 || cfg.ScanInterval != 60*time.Second {
 		t.Fatalf("unexpected defaults: %+v", cfg)
 	}
 	if len(cfg.ScanAddressPort) != 1 || cfg.ScanAddressPort[0].Hostname != "node-a" {
@@ -40,13 +40,14 @@ func TestLoadOverrides(t *testing.T) {
 	cfg, err := Load(writeConfig(t, staticCfg+`
 timeout_ms: 500
 process: 20
+node_process: 8
 scan_interval: 30
 debug: true
 `), "configfile")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if cfg.TimeoutMs != 500 || cfg.Process != 20 || cfg.ScanInterval != 30*time.Second || !cfg.Debug {
+	if cfg.TimeoutMs != 500 || cfg.Process != 20 || cfg.NodeProcess != 8 || cfg.ScanInterval != 30*time.Second || !cfg.Debug {
 		t.Fatalf("overrides not applied: %+v", cfg)
 	}
 }

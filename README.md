@@ -25,10 +25,10 @@ Monitor whether ports are reachable across your whole fleet — scan targets can
 
 ## Features
 
-- 🚀 **High concurrency** — goroutine-based TCP scanning with tunable concurrency (`process`) and per-port timeout (`timeout_ms`)
+- 🚀 **High concurrency** — goroutine-based TCP scanning with two-level concurrency (`node_process` nodes × `process` ports) and per-port timeout (`timeout_ms`)
 - 🔎 **Prometheus-driven target discovery** — scan targets come from any PromQL query (e.g. `up == 1`), no need to maintain node lists by hand
 - 📦 **Flexible target syntax** — IP ranges (`192.168.1.10-20`), port lists and ranges (`80,443,50001-50010`), domain names
-- ⏱️ **Background scanning + cached results** — `/metrics` responds instantly regardless of fleet size, never hits Prometheus scrape timeouts
+- ⏱️ **Background scanning + cached results** — `/metrics` responds instantly regardless of fleet size, never hits Prometheus scrape timeouts; results are published per node as soon as each node finishes
 - 🔥 **Hot reload** — `GET /reload` re-reads the config without restart; invalid configs are rejected and the old one kept
 - 📊 **Grafana dashboard included** — import [docs/grafana.json](docs/grafana.json) and get a fleet-wide port status board
 - 🐳 **Docker & multi-arch binaries** — `linux/amd64`, `linux/arm64`, `darwin`, `windows` releases and `ghcr.io` images
@@ -97,8 +97,9 @@ scan_address_port:
     hostname: "manager"
 
 timeout_ms: 200      # per-port dial timeout in ms
-process: 10          # scan concurrency (goroutines)
-scan_interval: 60    # background scan period in seconds
+process: 58          # per-node port concurrency (goroutines)
+node_process: 5      # concurrent nodes being scanned
+scan_interval: 185    # background scan period in seconds
 debug: false         # verbose per-port logs
 
 # dynamic targets (scan_source=prometheus)

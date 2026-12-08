@@ -32,6 +32,7 @@ type Config struct {
 	ScanSource      string
 	TimeoutMs       int
 	Process         int
+	NodeProcess     int
 	Debug           bool
 	ScanInterval    time.Duration
 	ScanAddressPort []AddressPort
@@ -46,6 +47,7 @@ func Load(file, scanSource string) (*Config, error) {
 	v.SetConfigFile(file)
 	v.SetDefault("timeout_ms", 200)
 	v.SetDefault("process", 10)
+	v.SetDefault("node_process", 4)
 	v.SetDefault("scan_interval", 60)
 	v.SetDefault("debug", false)
 	if err := v.ReadInConfig(); err != nil {
@@ -56,6 +58,7 @@ func Load(file, scanSource string) (*Config, error) {
 		ScanSource:   scanSource,
 		TimeoutMs:    v.GetInt("timeout_ms"),
 		Process:      v.GetInt("process"),
+		NodeProcess:  v.GetInt("node_process"),
 		Debug:        v.GetBool("debug"),
 		ScanInterval: time.Duration(v.GetInt("scan_interval")) * time.Second,
 	}
@@ -81,6 +84,9 @@ func (c *Config) validate() error {
 	}
 	if c.Process <= 0 {
 		c.Process = 10
+	}
+	if c.NodeProcess <= 0 {
+		c.NodeProcess = 4
 	}
 	if c.ScanInterval <= 0 {
 		c.ScanInterval = 60 * time.Second

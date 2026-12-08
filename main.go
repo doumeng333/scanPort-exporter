@@ -29,9 +29,11 @@ var version = "dev"
 
 // Exporter 缓存后台扫描结果, Collect 只读快照, 不在抓取路径上执行扫描,
 // 因此 /metrics 响应耗时与扫描规模无关, 不会触发 Prometheus scrape 超时.
+// 节点结果增量发布: 扫完一个节点立即更新该节点指标, 不必等整轮结束.
 type Exporter struct {
 	mu       sync.RWMutex
-	results  []scan.Result
+	nodes    map[string][]scan.Result // key -> 该任务最新一轮结果
+	seen     map[string]struct{}      // 本轮已发布的 key, 轮末用于清理下线节点
 	duration time.Duration
 	lastScan time.Time
 	up       float64
@@ -44,6 +46,8 @@ type Exporter struct {
 
 func NewExporter() *Exporter {
 	return &Exporter{
+		nodes: make(map[string][]scan.Result),
+		seen:  make(map[string]struct{}),
 		scanPort: prometheus.NewDesc(
 			prometheus.BuildFQName(namespace, "", "scan_port"),
 			"Port connectivity scan result, 0 closed, 1 open (端口连通性扫描, 0 关闭, 1 开放)",
@@ -72,9 +76,11 @@ func (e *Exporter) Describe(ch chan<- *prometheus.Desc) {
 func (e *Exporter) Collect(ch chan<- prometheus.Metric) {
 	e.mu.RLock()
 	defer e.mu.RUnlock()
-	for _, res := range e.results {
-		ch <- prometheus.MustNewConstMetric(e.scanPort, prometheus.GaugeValue,
-			res.Status, res.Hostname, res.NodeIp, strconv.Itoa(res.NodePort))
+	for _, results := range e.nodes {
+		for _, res := range results {
+			ch <- prometheus.MustNewConstMetric(e.scanPort, prometheus.GaugeValue,
+				float64(res.Status), res.Hostname, res.NodeIp, strconv.Itoa(res.NodePort))
+		}
 	}
 	ch <- prometheus.MustNewConstMetric(e.scanDuration, prometheus.GaugeValue, e.duration.Seconds())
 	if !e.lastScan.IsZero() {
@@ -83,10 +89,30 @@ func (e *Exporter) Collect(ch chan<- prometheus.Metric) {
 	ch <- prometheus.MustNewConstMetric(e.scanUp, prometheus.GaugeValue, e.up)
 }
 
-func (e *Exporter) update(results []scan.Result, d time.Duration, err error) {
+// beginRound 新一轮开始: 重置 seen 集合; 旧节点数据保留到被覆盖或轮末清理.
+func (e *Exporter) beginRound() {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	e.results = results
+	e.seen = make(map[string]struct{})
+}
+
+// publishNode 单节点扫完后立即增量发布.
+func (e *Exporter) publishNode(key string, results []scan.Result) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.nodes[key] = results
+	e.seen[key] = struct{}{}
+}
+
+// endRound 清理本轮未扫到的节点(配置移除/扫描失败), 更新轮级指标.
+func (e *Exporter) endRound(d time.Duration, err error) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	for k := range e.nodes {
+		if _, ok := e.seen[k]; !ok {
+			delete(e.nodes, k)
+		}
+	}
 	e.duration = d
 	e.lastScan = time.Now()
 	e.up = 1
@@ -96,23 +122,30 @@ func (e *Exporter) update(results []scan.Result, d time.Duration, err error) {
 }
 
 // runScanLoop 启动后立即扫描一次, 之后按 scan_interval 周期扫描.
-// 每轮读取最新配置快照, /reload 后下一轮自动生效.
-func runScanLoop(ctx context.Context, e *Exporter, cfgPtr *atomic.Pointer[config.Config]) {
+// 每轮读取最新配置快照; /reload 成功后通过 wake 通道立即触发一轮, 不必睡完旧周期.
+func runScanLoop(ctx context.Context, e *Exporter, cfgPtr *atomic.Pointer[config.Config], wake <-chan struct{}) {
 	scanOnce := func() {
 		cfg := cfgPtr.Load()
 		start := time.Now()
-		results, err := scan.CreateScan(cfg)
+		e.beginRound()
+		var nodes int64
+		err := scan.CreateScan(cfg, func(key string, results []scan.Result) {
+			atomic.AddInt64(&nodes, 1)
+			e.publishNode(key, results)
+		})
 		if err != nil {
 			log.Printf("scan finished with errors: %v", err)
 		}
-		e.update(results, time.Since(start), err)
-		log.Printf("scan completed: %d results in %.3fs (source=%s)", len(results), time.Since(start).Seconds(), cfg.ScanSource)
+		e.endRound(time.Since(start), err)
+		log.Printf("scan completed: %d nodes in %.3fs (source=%s)", atomic.LoadInt64(&nodes), time.Since(start).Seconds(), cfg.ScanSource)
 	}
 	scanOnce()
 	for {
 		select {
 		case <-ctx.Done():
 			return
+		case <-wake:
+			scanOnce()
 		case <-time.After(cfgPtr.Load().ScanInterval):
 			scanOnce()
 		}
@@ -120,7 +153,8 @@ func runScanLoop(ctx context.Context, e *Exporter, cfgPtr *atomic.Pointer[config
 }
 
 // reloadHandler 热加载配置: 校验通过才原子替换快照, 失败保留旧配置.
-func reloadHandler(cfgPtr *atomic.Pointer[config.Config], configFile, scanSource string) http.HandlerFunc {
+// 替换成功后非阻塞唤醒扫描循环, 使新配置立即生效.
+func reloadHandler(cfgPtr *atomic.Pointer[config.Config], configFile, scanSource string, wake chan<- struct{}) http.HandlerFunc {
 	var mu sync.Mutex // 串行化并发 reload
 	return func(w http.ResponseWriter, _ *http.Request) {
 		mu.Lock()
@@ -132,6 +166,10 @@ func reloadHandler(cfgPtr *atomic.Pointer[config.Config], configFile, scanSource
 			return
 		}
 		cfgPtr.Store(cfg)
+		select {
+		case wake <- struct{}{}:
+		default: // 已有待处理的唤醒信号, 不叠加
+		}
 		log.Printf("reload config file: %s", configFile)
 		fmt.Fprintf(w, "reload config file: %s\n", configFile)
 	}
@@ -170,11 +208,12 @@ func main() {
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	go runScanLoop(ctx, exporter, &cfgPtr)
+	wake := make(chan struct{}, 1)
+	go runScanLoop(ctx, exporter, &cfgPtr, wake)
 
 	mux := http.NewServeMux()
 	mux.Handle("/metrics", promhttp.Handler())
-	mux.HandleFunc("/reload", reloadHandler(&cfgPtr, *configFile, *scanSource))
+	mux.HandleFunc("/reload", reloadHandler(&cfgPtr, *configFile, *scanSource, wake))
 	mux.HandleFunc("/", rootHandler)
 	srv := &http.Server{
 		Addr:              *address,

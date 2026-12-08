@@ -23,14 +23,15 @@
                        │                     │ RLock 读缓存快照      │
                        │                     ▼                      │
                        │              ┌─────────────┐               │
-                       │              │ results 缓存 │               │
+                       │              │ nodes 缓存   │               │
+                       │              │ (逐节点增量) │               │
                        │              └─────▲───────┘               │
                        │                    │ Lock 写入              │
                        │   runScanLoop goroutine (每 scan_interval)  │
                        │        │ cfgPtr.Load() 读配置快照            │
                        │        ▼                                   │
-                       │   scan.CreateScan(cfg)                     │
-                       │        │                                   │
+                       │   scan.CreateScan(cfg, publish)            │
+                       │        │ 每节点扫完回调 publish 增量发布     │
   运维 ──GET /reload──► reloadHandler ──► config.Load() 校验          │
                        │        │ 成功后 cfgPtr.Store() 原子替换      │
                        └────────┼───────────────────────────────────┘
@@ -40,8 +41,9 @@
                  │  configfile: 静态目标列表      │
                  │  prometheus: query API 发现   │
                  │        ▼                     │
-                 │  GetAllIp → GetIpOpenPort    │
-                 │  (goroutine 池并发 TCP dial)  │
+                 │  GetAllIp → 节点任务池(node_process) │
+                 │  → GetIpOpenPort(process 并发 dial) │
+                 │  → 每节点完成回调 publish            │
                  └──────────────────────────────┘
 ```
 
@@ -75,8 +77,13 @@ module 名为短名 `scanPort-exporter`（与上游一致），项目内 import 
 
 `main.go` 中的 `Exporter` 实现 `prometheus.Collector` 接口：
 
-- `runScanLoop` goroutine：启动立即扫一轮，之后每 `scan_interval` 一轮；
-  每轮结束调用 `update()` 持写锁整体替换 `results / duration / lastScan / up`
+- `runScanLoop` goroutine：启动立即扫一轮，之后每 `scan_interval` 一轮，另监听 wake 通道；
+  每轮 `beginRound()` 重置 seen 集合 → `CreateScan` 逐节点回调 `publishNode()` 增量写入 →
+  `endRound()` 清理本轮未扫到的节点（配置移除/扫描失败）并更新 `duration / lastScan / up`
+- **增量发布**：扫完一个节点立即更新该节点指标，慢节点不拖累快节点可见性；
+  首轮扫描期间 `/metrics` 也能逐步看到已完成节点，而非整轮结束前一片空白
+- 缓存为 `nodes map[key][]Result`，key = IP|hostname|端口串（同 IP 不同端口串视为不同任务）；
+  旧节点数据保留到被本轮覆盖或轮末清理，扫描期间指标不闪断
 - `Collect()`：持读锁遍历缓存，用 `MustNewConstMetric` 逐条输出，**不做任何网络 IO**
 - 指标用 `Desc + ConstMetric` 而非 `GaugeVec`：每轮结果是全新集合，
   ConstMetric 天然避免 GaugeVec 残留已下线节点的旧序列（stale series）问题
@@ -91,18 +98,21 @@ module 名为短名 `scanPort-exporter`（与上游一致），项目内 import 
 1. `config.Load()` 每次用**私有** `viper.New()` 实例解析，返回独立的 `*Config` 快照，
    加载后不再修改（immutable）
 2. `main` 持有 `atomic.Pointer[config.Config]`；扫描循环每轮 `Load()` 读快照
-3. `/reload`：重新 `config.Load()` → 校验通过才 `Store()` 原子替换；失败返回 500 保留旧快照
+3. `/reload`：重新 `config.Load()` → 校验通过才 `Store()` 原子替换；失败返回 500 保留旧快照；
+   成功后向缓冲为 1 的 wake 通道非阻塞发送信号，扫描循环立即加扫一轮（不必睡完旧周期）
 4. `reloadHandler` 内部用 `sync.Mutex` 串行化并发 reload 请求
 
-效果：进行中的扫描继续用旧快照，下一轮自动用新快照，无任何锁竞争窗口。
+效果：新配置立即生效；进行中的扫描继续用旧快照，无锁竞争窗口。
 `Config.validate()` 同时承担"缺省回落"（数值 <=0 回默认）与"硬校验"（必填项为空报错）。
 
 ## 核心设计三：并发扫描模型
 
 `pkg/scan` 分两层：
 
-**编排层（scan_result.go）**：`CreateScan` 按 `ScanSource` 分派。
-节点间**串行**遍历，单节点失败只记日志不中断整轮；prometheus 模式下每条 query 独立执行，
+**编排层（scan_result.go）**：`CreateScan` 按 `ScanSource` 分派，先把目标展开为节点任务列表
+（configfile 展开 IP 区间；prometheus 逐条 query 发现），再交给 `node_process` 个 worker
+的任务池并发扫描，**每个节点扫完立即回调 `publish`** 增量发布指标。
+单节点失败只记日志不中断整轮；prometheus 模式下每条 query 独立执行，
 错误用 `errors.Join` 聚合返回（决定 `scanport_exporter_up`），已成功的结果照常保留。
 
 **执行层（scan.go）**：`GetIpOpenPort` 对单个 IP 的端口集并发扫描：
@@ -140,7 +150,8 @@ module 名为短名 `scanPort-exporter`（与上游一致），项目内 import 
 
 以下是当前实现的边界，贡献代码时请注意（也欢迎改进）：
 
-- 节点间串行扫描：超大目标集时单轮耗时线性增长，需调参或拆实例（见[部署指南](deployment.md)）
+- 单节点全端口扫描耗时 ≈ 端口数 × timeout_ms ÷ process（防火墙丢包型目标每个关闭端口都等满超时）；
+  整轮耗时 ≈ ⌈节点数 ÷ node_process⌉ × 单节点耗时，超大目标集需调参或拆实例（见[部署指南](deployment.md)）
 - IP 区间仅支持 IPv4 末位；不支持 CIDR、IPv6 区间
 - Prometheus query 的 HTTP 超时固定 10s，暂不可配置
 - `/metrics`、`/reload` 无鉴权，依赖网络层隔离

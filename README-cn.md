@@ -25,10 +25,10 @@
 
 ## 功能亮点
 
-- 🚀 **高并发扫描** —— 基于 goroutine 的 TCP 扫描，并发数（`process`）与单端口超时（`timeout_ms`）可调
+- 🚀 **高并发扫描** —— 基于 goroutine 的 TCP 扫描，两级并发（`node_process` 节点 × `process` 端口）与单端口超时（`timeout_ms`）可调
 - 🔎 **Prometheus 动态发现目标** —— 扫描目标来自任意 PromQL 查询（如 `up == 1`），无需手工维护节点清单
 - 📦 **灵活的目标语法** —— IP 区间（`192.168.1.10-20`）、端口列表与区间（`80,443,50001-50010`）、域名
-- ⏱️ **后台定时扫描 + 结果缓存** —— `/metrics` 秒回，与集群规模无关，不会触发 Prometheus 抓取超时
+- ⏱️ **后台定时扫描 + 结果缓存** —— `/metrics` 秒回，与集群规模无关，不会触发 Prometheus 抓取超时；逐节点增量发布，扫完一个节点立即可见
 - 🔥 **配置热加载** —— `GET /reload` 免重启重载配置；非法配置会被拒绝并保留旧配置
 - 📊 **内置 Grafana 仪表板** —— 导入 [docs/grafana.json](docs/grafana.json) 即得全集群端口状态大盘
 - 🐳 **Docker 与多架构二进制** —— 提供 `linux/amd64`、`linux/arm64`、`darwin`、`windows` 发布包及 `ghcr.io` 镜像
@@ -97,8 +97,9 @@ scan_address_port:
     hostname: "manager"
 
 timeout_ms: 200      # 单端口拨号超时毫秒
-process: 10          # 扫描并发数 (goroutine)
-scan_interval: 60    # 后台扫描周期秒数
+process: 58          # 单节点内端口并发数 (goroutine)
+node_process: 5      # 同时扫描的节点数
+scan_interval: 185    # 后台扫描周期秒数
 debug: false         # 逐端口详细日志
 
 # 动态目标 (scan_source=prometheus)

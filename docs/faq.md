@@ -11,6 +11,7 @@
   - [端口明明是开的，指标却是 0](#端口明明是开的指标却是-0)
   - [日志出现 too many open files](#日志出现-too-many-open-files)
   - [某些节点没有出现在指标里](#某些节点没有出现在指标里)
+  - [单节点扫描耗时几百秒 / 部分节点指标出现得慢](#单节点扫描耗时几百秒--部分节点指标出现得慢)
   - [prometheus 模式查不到目标 / up 指标为 0](#prometheus-模式查不到目标--up-指标为-0)
 - [指标与抓取类问题](#指标与抓取类问题)
   - [/metrics 响应慢或 Prometheus 抓取超时](#metrics-响应慢或-prometheus-抓取超时)
@@ -18,6 +19,8 @@
 - [热加载类问题](#热加载类问题)
   - [/reload 返回 500](#reload-返回-500)
   - [reload 成功但扫描行为没变](#reload-成功但扫描行为没变)
+- [日志类问题](#日志类问题)
+  - [日志在哪里？容器化部署怎么看日志？](#日志在哪里容器化部署怎么看日志)
 - [构建类问题](#构建类问题)
   - [构建报 linkname 相关错误](#构建报-linkname-相关错误)
 - [还是没解决？](#还是没解决)
@@ -73,6 +76,16 @@
 
 另注意：目标写错（如区间 `30-20` 结束小于起始）会按单个 IP 处理，不报错。
 
+### 单节点扫描耗时几百秒 / 部分节点指标出现得慢
+
+单节点耗时 ≈ 端口数 × `timeout_ms` ÷ `process`。全端口（65535）扫**防火墙丢包型**主机
+（不回 RST，每个关闭端口等满超时）时，30 并发 × 200ms 就是 ≈437s，属参数决定的正常现象。
+提速：提高 `process`、缩小端口范围、内网降低 `timeout_ms`。
+
+指标是**逐节点增量发布**的：慢节点只拖累它自己，其它节点扫完立即可见；
+多节点整体慢则提高 `node_process`。估算公式与调优顺序见
+[部署指南 · 扫描参数估算](deployment.md#扫描参数估算)。
+
 ### prometheus 模式查不到目标 / up 指标为 0
 
 1. 浏览器/curl 直接访问配置里的 `api` URL，确认返回 `"status":"success"` 且 `data.result` 非空
@@ -94,8 +107,8 @@
 ### 指标数据"不新鲜"，改了配置半天不生效
 
 数据链路延迟 = 扫描周期 + 抓取周期。默认 `scan_interval=60s`、`scrape_interval=2m`，
-最坏 3 分钟才能在 Prometheus 里看到变化，属正常。想更快：调小两个周期，
-改完配置 `curl /reload`，等下一轮扫描完成（看 `scan_timestamp_seconds` 确认）。
+最坏 3 分钟才能在 Prometheus 里看到变化，属正常。想更快：调小两个周期；
+改完配置 `curl /reload` 会立即重扫（看 `scan_timestamp_seconds` 确认），剩下的延迟只来自抓取周期。
 
 ## 热加载类问题
 
@@ -106,10 +119,24 @@
 
 ### reload 成功但扫描行为没变
 
-- 新配置在**下一轮**扫描才生效，等 `scan_interval` 或看 `scan_timestamp_seconds`
+- reload 成功会**立即触发一轮扫描**；若指标仍无变化，先确认改的是配置文件而非命令行参数，
+  再看 `scan_timestamp_seconds` 是否已更新（未更新说明 reload 实际失败了，看响应码）
 - `--scan_source`、`--address` 是命令行参数，reload 改不了，需要重启进程
 - Docker 挂载的是文件而非目录时，某些编辑器"原子保存"（写新文件替换旧文件）会导致容器内
   仍看到旧 inode——用 `docker restart` 或挂载目录解决
+
+## 日志类问题
+
+### 日志在哪里？容器化部署怎么看日志？
+
+exporter 只向 stderr 输出日志，**不写日志文件**。按部署方式查：
+
+- Docker：`docker logs -f --tail 100 scanport-exporter`（compose 用 `docker compose logs -f`）
+- systemd：`journalctl -u scanPort-exporter -f`
+- 裸进程：看启动终端，落盘需自行重定向
+
+逐端口详细日志需开 `debug: true` 并 `/reload`。完整说明（含容器日志轮转配置）见
+[部署指南 · 日志查看](deployment.md#日志查看)。
 
 ## 构建类问题
 

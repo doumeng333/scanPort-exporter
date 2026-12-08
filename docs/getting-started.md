@@ -73,7 +73,7 @@ scan_address_port:
 
 timeout_ms: 200      # 每端口 TCP 连接超时(毫秒)
 process: 10          # 扫描并发 goroutine 数
-scan_interval: 60    # 后台扫描周期(秒)
+scan_interval: 185    # 后台扫描周期(秒)
 debug: false         # 逐端口调试日志
 ```
 

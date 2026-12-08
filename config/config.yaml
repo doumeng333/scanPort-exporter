@@ -9,11 +9,13 @@ scan_address_port:
 
 # timeout_ms 每个端口扫描超时毫秒
 timeout_ms: 200
-# process 并发线程数
-process: 30
+# process 单节点内端口并发协程数
+process: 58
+# node_process 节点级并发(同时扫描的节点数), 总并发连接数 ≈ node_process × process
+node_process: 5
 # scan_interval 后台扫描周期秒数, 扫描结果缓存后供 /metrics 读取
-scan_interval: 60
-# debug 是否输出逐端口扫描日志
+scan_interval: 185
+# debug 是否输出逐端口扫描日志. false/true
 debug: false
 
 # prometheus 自动采集节点

@@ -4,7 +4,10 @@ import (
 	"net"
 	"reflect"
 	"strconv"
+	"sync"
 	"testing"
+
+	"scanPort-exporter/pkg/config"
 )
 
 func TestGetAllPort(t *testing.T) {
@@ -141,5 +144,46 @@ func TestBuildResults(t *testing.T) {
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("buildResults = %v, want %v", got, want)
+	}
+}
+
+// CreateScan 应逐节点回调 publish, 而不是整轮结束后一次性返回
+func TestCreateScanPublishesPerNode(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	openPort := ln.Addr().(*net.TCPAddr).Port
+
+	cfg := &config.Config{
+		ScanSource:  "configfile",
+		TimeoutMs:   200,
+		Process:     2,
+		NodeProcess: 2,
+		ScanAddressPort: []config.AddressPort{
+			{NodeIp: "127.0.0.1", Ports: strconv.Itoa(openPort), Hostname: "node-a"},
+			{NodeIp: "127.0.0.1", Ports: "1", Hostname: "node-b"},
+		},
+	}
+
+	var (
+		mu  sync.Mutex
+		got = map[string][]Result{}
+	)
+	if err := CreateScan(cfg, func(key string, results []Result) {
+		mu.Lock()
+		defer mu.Unlock()
+		got[key] = results
+	}); err != nil {
+		t.Fatalf("CreateScan error: %v", err)
+	}
+	if len(got) != 2 {
+		t.Fatalf("expected 2 per-node publishes, got %d: %v", len(got), got)
+	}
+	for key, results := range got {
+		if len(results) != 1 {
+			t.Fatalf("task %q: expected 1 result, got %v", key, results)
+		}
 	}
 }

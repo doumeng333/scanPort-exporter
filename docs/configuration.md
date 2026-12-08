@@ -33,6 +33,7 @@
 |---|---|---|---|
 | `timeout_ms` | int | `200` | 每个端口 TCP 连接超时（毫秒）。`<=0` 时回落默认值 |
 | `process` | int | `10` | 单个 IP 扫描时的并发 goroutine 数。`<=0` 时回落默认值 |
+| `node_process` | int | `4` | 节点级并发：同时扫描的节点数。总并发连接数 ≈ `node_process × process`。`<=0` 时回落默认值 |
 | `scan_interval` | int | `60` | 后台扫描周期（秒）。`<=0` 时回落默认值 |
 | `debug` | bool | `false` | 输出逐端口扫描日志（排障用，生产建议关闭） |
 | `scan_address_port` | list | 无 | 静态目标列表，`configfile` 模式必填 |
@@ -145,7 +146,8 @@ curl http://127.0.0.1:9106/reload
 ```
 
 - 重新读取 `--config_file` 指定的文件，校验通过后原子替换配置快照
-- **下一轮**后台扫描自动使用新配置（当前进行中的扫描不受影响）
+- 替换成功后**立即触发一轮扫描**使用新配置，不必等待 `scan_interval`；
+  进行中的扫描不受影响，结束后按新周期调度
 - 并发调用会被串行化处理；失败返回 500 并保留旧配置
 - `--scan_source`、`--address` 属于命令行参数，热加载无法修改，需重启进程
 
@@ -164,7 +166,8 @@ scan_address_port:
 # ===== 扫描参数 =====
 timeout_ms: 200
 process: 10
-scan_interval: 60
+node_process: 5
+scan_interval: 185
 debug: false
 
 # ===== 动态发现 (--scan_source prometheus) =====

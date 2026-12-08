@@ -45,10 +45,13 @@ scanport_exporter_scan_port{hostname="manager",node_ip="192.168.1.10",node_port=
 注意：`0` 是"TCP 连接在 `timeout_ms` 内未建立"，可能是端口关闭、防火墙丢包或网络抖动，
 并不严格等价于"服务进程未监听"。对跨公网目标建议适当调大 `timeout_ms` 并结合 `for` 持续时间告警。
 
+发布时机：**逐节点增量发布**——一个节点扫完其指标立即更新，不等整轮结束；
+本轮尚未扫到的节点保留上一轮的值，首轮扫描期间已完成节点也会逐步出现。
+
 ### scanport_exporter_scan_duration_seconds
 
 最近一轮后台扫描的总耗时（秒）。用于容量规划：若接近 `scan_interval`，
-说明扫描规模已达上限，应调大周期、提高 `process` 或拆分实例。
+说明扫描规模已达上限，应调大周期、提高 `process` / `node_process` 或拆分实例。
 
 ### scanport_exporter_scan_timestamp_seconds
 
