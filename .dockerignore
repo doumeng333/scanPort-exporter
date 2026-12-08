@@ -1,0 +1,10 @@
+.git
+.github
+dist
+docs
+pkg/mod
+index.html
+*.tar.gz
+*.zip
+*.exe
+scanPort-exporter
