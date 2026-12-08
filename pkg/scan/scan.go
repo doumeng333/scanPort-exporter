@@ -1,11 +1,11 @@
+// Package scan implements a high-concurrency TCP port connectivity scanner.
 package scan
 
 import (
-	"errors"
 	"fmt"
+	"log"
 	"math"
 	"net"
-	"os"
 	"strconv"
 	"strings"
 	"sync"
@@ -20,6 +20,12 @@ type ScanIp struct {
 }
 
 func NewScanIp(timeout int, process int, debug bool) *ScanIp {
+	if timeout <= 0 {
+		timeout = 200
+	}
+	if process <= 0 {
+		process = 10
+	}
 	return &ScanIp{
 		debug:   debug,
 		timeout: timeout,
@@ -29,24 +35,21 @@ func NewScanIp(timeout int, process int, debug bool) *ScanIp {
 
 // GetIpOpenPort 获取开放端口号. 返回 开放端口 和 所有端口
 func (s *ScanIp) GetIpOpenPort(ip string, port string) ([]int, []int) {
-	var (
-		total     int
-		pageCount int
-		num       int
-		openPorts []int
-		downPorts []int
-		mutex     sync.Mutex
-	)
-	ports, _ := s.getAllPort(port)
-	total = len(ports)
-	if total < s.process {
-		pageCount = total
-	} else {
-		pageCount = s.process
+	ports, err := s.getAllPort(port)
+	if err != nil || len(ports) == 0 {
+		log.Printf("【%v】没有可扫描的有效端口: %q", ip, port)
+		return nil, nil
 	}
-	num = int(math.Ceil(float64(total) / float64(pageCount)))
+	total := len(ports)
+	pageCount := s.process
+	if total < pageCount {
+		pageCount = total
+	}
+	num := int(math.Ceil(float64(total) / float64(pageCount)))
 
-	fmt.Println(fmt.Sprintf("【%v】需要扫描端口总数:%v 个，总协程:%v 个，并发:%v 个，超时:%d 毫秒", ip, total, pageCount, num, s.timeout))
+	if s.debug {
+		log.Printf("【%v】需要扫描端口总数:%v 个，总协程:%v 个，并发:%v 个，超时:%d 毫秒", ip, total, pageCount, num, s.timeout)
+	}
 
 	start := time.Now()
 	all := map[int][]int{}
@@ -59,58 +62,59 @@ func (s *ScanIp) GetIpOpenPort(ip string, port string) ([]int, []int) {
 		}
 	}
 
+	var (
+		openPorts []int
+		mutex     sync.Mutex
+	)
 	wg := sync.WaitGroup{}
 	for k, v := range all {
 		wg.Add(1)
 		go func(value []int, key int) {
 			defer wg.Done()
 			var tmpOpenPorts []int
-			var tmpDownPorts []int
 			for i := 0; i < len(value); i++ {
 				opened := s.isOpen(ip, value[i])
 				if opened {
 					tmpOpenPorts = append(tmpOpenPorts, value[i])
-					fmt.Println(fmt.Sprintf("【%v】端口:%v ...... 开放 ...... ", ip, value[i]))
-				} else {
-					tmpDownPorts = append(tmpDownPorts, value[i])
-					fmt.Println(fmt.Sprintf("【%v】端口:%v ...... 关闭 ......", ip, value[i]))
+				}
+				if s.debug {
+					log.Printf("【%v】协程%v 端口:%v 开放:%v", ip, key, value[i], opened)
 				}
 			}
 			mutex.Lock()
 			openPorts = append(openPorts, tmpOpenPorts...)
-			downPorts = append(downPorts, tmpDownPorts...)
 			mutex.Unlock()
-			if len(tmpOpenPorts) > 0 {
-				fmt.Println(fmt.Sprintf("【%v】协程%v 执行完成，时长： %.3fs，开放端口： %v，关闭端口： %v", ip, key, time.Since(start).Seconds(), tmpOpenPorts, tmpDownPorts))
-			}
 		}(v, k)
 	}
 	wg.Wait()
-	fmt.Println(fmt.Sprintf("【%v】^_^扫描结束，执行时长%.3fs , 所有开放的端口:%v, 所有关闭的端口:%v", ip, time.Since(start).Seconds(), openPorts, downPorts))
+	if s.debug {
+		log.Printf("【%v】扫描结束，执行时长%.3fs，开放端口:%v", ip, time.Since(start).Seconds(), openPorts)
+	}
 	return openPorts, ports
 }
 
-// GetAllIp 获取所有ip
+// GetAllIp 获取所有ip, 支持单 IP/域名 与 IPv4 末位区间 (如 192.168.1.10-20)
 func (s *ScanIp) GetAllIp(ip string) ([]string, error) {
-	var (
-		ips []string
-	)
+	var ips []string
 
 	ipTmp := strings.Split(ip, "-")
 	firstIp, err := net.ResolveIPAddr("ip", ipTmp[0])
 	if err != nil {
-		return ips, errors.New(ipTmp[0] + "域名解析失败" + err.Error())
+		return ips, fmt.Errorf("%s 域名解析失败: %w", ipTmp[0], err)
 	}
 	if net.ParseIP(firstIp.String()) == nil {
-		return ips, errors.New(ipTmp[0] + " ip地址有误~")
+		return ips, fmt.Errorf("%s ip地址有误", ipTmp[0])
 	}
 	//域名转化成ip再塞回去
 	ipTmp[0] = firstIp.String()
 	ips = append(ips, ipTmp[0]) //最少有一个ip地址
 
 	if len(ipTmp) == 2 {
-		//以切割第一段ip取到最后一位
+		//以切割第一段ip取到最后一位, 仅支持 IPv4
 		ipTmp2 := strings.Split(ipTmp[0], ".")
+		if len(ipTmp2) != 4 {
+			return ips, fmt.Errorf("%s 区间扫描仅支持 IPv4 地址", ipTmp[0])
+		}
 		startIp, _ := strconv.Atoi(ipTmp2[3])
 		endIp, err := strconv.Atoi(ipTmp[1])
 		if err != nil || endIp < startIp {
@@ -152,7 +156,9 @@ func (s *ScanIp) getAllPort(port string) ([]int, error) {
 	}
 	//去重复
 	ports = s.arrayUnique(ports)
-
+	if len(ports) == 0 {
+		return nil, fmt.Errorf("没有有效端口: %q", port)
+	}
 	return ports, nil
 }
 
@@ -163,18 +169,18 @@ func (s *ScanIp) filterPort(str string) (int, error) {
 		return 0, err
 	}
 	if port < 1 || port > 65535 {
-		return 0, errors.New("端口号范围超出")
+		return 0, fmt.Errorf("端口号范围超出: %d", port)
 	}
 	return port, nil
 }
 
 // isOpen 查看端口号是否打开
 func (s *ScanIp) isOpen(ip string, port int) bool {
-	conn, err := net.DialTimeout("tcp", fmt.Sprintf("%s:%d", ip, port), time.Millisecond*time.Duration(s.timeout))
+	conn, err := net.DialTimeout("tcp", net.JoinHostPort(ip, strconv.Itoa(port)), time.Millisecond*time.Duration(s.timeout))
 	if err != nil {
 		if strings.Contains(err.Error(), "too many open files") {
-			fmt.Println("连接数超出系统限制！" + err.Error())
-			os.Exit(1)
+			//连接数超出系统限制时仅记录日志, 不能退出 exporter 进程
+			log.Printf("连接数超出系统限制, 请调低 process 或提高 ulimit -n: %v", err)
 		}
 		return false
 	}
@@ -182,19 +188,14 @@ func (s *ScanIp) isOpen(ip string, port int) bool {
 	return true
 }
 
-// arrayUnique 数组去重
+// arrayUnique 数组去重, 保留首次出现顺序
 func (s *ScanIp) arrayUnique(arr []int) []int {
-	var newArr []int
-	for i := 0; i < len(arr); i++ {
-		repeat := false
-		for j := i + 1; j < len(arr); j++ {
-			if arr[i] == arr[j] {
-				repeat = true
-				break
-			}
-		}
-		if !repeat {
-			newArr = append(newArr, arr[i])
+	seen := make(map[int]struct{}, len(arr))
+	newArr := make([]int, 0, len(arr))
+	for _, v := range arr {
+		if _, ok := seen[v]; !ok {
+			seen[v] = struct{}{}
+			newArr = append(newArr, v)
 		}
 	}
 	return newArr

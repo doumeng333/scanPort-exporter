@@ -1,17 +1,14 @@
 #!/usr/bin/env bash
+set -euo pipefail
 
-export GOARCH=amd64
-export GOOS=linux
-export GCCGO=gc
+export GOARCH=${GOARCH:-amd64}
+export GOOS=${GOOS:-linux}
+export CGO_ENABLED=0
 
-version=$1
+version=${1:-dev}
 
-go build -o scanPort-exporter main.go
+go build -trimpath -ldflags "-s -w -X main.version=${version}" -o scanPort-exporter .
 chmod +x scanPort-exporter
 
-if [ -z $version ]; then
-    version=v0.1
-fi
-
-tar -zcvf scanPort-exporter-linux-amd64-${version}.tar.gz \
-  scanPort-exporter config/config.yaml config/scanPort-exporter.service README.md README-cn.md
+tar -zcvf scanPort-exporter-${GOOS}-${GOARCH}-${version}.tar.gz \
+  scanPort-exporter config/config.yaml config/scanPort-exporter.service README.md README-cn.md LICENSE

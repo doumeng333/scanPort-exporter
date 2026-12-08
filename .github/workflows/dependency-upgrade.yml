@@ -1,0 +1,36 @@
+name: Dependency Upgrade
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  pull-requests: write
+
+jobs:
+  upgrade:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: 'stable'
+          cache: true
+      - name: Upgrade dependencies
+        run: |
+          go get -u ./...
+          go mod tidy
+      - name: Verify
+        run: |
+          go vet ./...
+          go build ./...
+          go test -race ./...
+      - uses: peter-evans/create-pull-request@v6
+        with:
+          branch: chore/dependency-upgrade
+          commit-message: 'chore: upgrade Go dependencies'
+          title: 'chore: upgrade Go dependencies'
+          body: |
+            Automated `go get -u ./... && go mod tidy`.
+            Build, vet and tests passed on the stable Go toolchain.
+          delete-branch: true
