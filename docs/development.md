@@ -18,9 +18,9 @@
 
 ## 环境要求
 
-- Go 1.21+（`go.mod` 声明 1.21；CI 与 Docker 使用 **Go 1.22**）
-- 注意：暂不要用 Go 1.23+ 构建——当前依赖树中的旧版 `golang.org/x/sys`
-  与 Go 1.23 linker 存在 linkname 兼容问题，升级依赖后方可放开
+- Go **1.26.11+**（`go.mod` 声明 1.26.11；CI 固定 1.26.11，Docker 用 `golang:1.26-alpine` 追踪最新补丁版）
+- 当前依赖树已在 Go 1.26.11 下实测构建/测试/交叉编译通过；
+  若在旧依赖快照下遇到 `golang.org/x/sys` 的 linkname 报错，见 [FAQ](faq.md#构建报-linkname-相关错误)
 - 无需 CGO（`CGO_ENABLED=0`），交叉编译零依赖
 - 可选：Docker（本地验证镜像构建）
 
@@ -80,7 +80,7 @@ go test -race -cover ./...
 ### ci.yml
 
 触发：push（master/main）与 Pull Request。
-步骤：`go vet ./...` → `go build ./...` → `go test -race -cover ./...`（Go 1.22，模块缓存）。
+步骤：`go vet ./...` → `go build ./...` → `go test -race -cover ./...`（Go 1.26.11，模块缓存）。
 **PR 必须 CI 全绿才可合并。**
 
 ### release.yml

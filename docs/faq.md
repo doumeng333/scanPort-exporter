@@ -19,7 +19,7 @@
   - [/reload 返回 500](#reload-返回-500)
   - [reload 成功但扫描行为没变](#reload-成功但扫描行为没变)
 - [构建类问题](#构建类问题)
-  - [Go 1.23+ 构建失败（linkname 报错）](#go-123-构建失败linkname-报错)
+  - [构建报 linkname 相关错误](#构建报-linkname-相关错误)
 - [还是没解决？](#还是没解决)
 
 ## 启动类问题
@@ -113,10 +113,11 @@
 
 ## 构建类问题
 
-### Go 1.23+ 构建失败（linkname 报错）
+### 构建报 linkname 相关错误
 
-当前依赖树里的旧版 `golang.org/x/sys` 与 Go 1.23 linker 不兼容。
-用 **Go 1.22** 构建（CI/Docker 已固定），或先跑 dependency-upgrade 流水线升级依赖。
+旧版 `golang.org/x/sys`（2022 年快照）在 Go 1.23+ linker 下可能报 `//go:linkname` 错误。
+本项目已升级到新版 `x/sys` 并统一使用 Go 1.26.11，此问题已不存在。
+若你在旧分支/旧依赖快照下遇到此问题，合并最新依赖或跑 dependency-upgrade 流水线即可。
 详见[开发指南](development.md#环境要求)。
 
 ## 还是没解决？

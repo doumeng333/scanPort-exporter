@@ -18,7 +18,7 @@
 ## 前置条件
 
 - 一个可运行的环境：Linux / macOS / Windows，或 Docker
-- 源码构建需要 Go 1.21+（CI 使用 Go 1.22）
+- 源码构建需要 Go 1.26.11+（CI 与 Docker 均已对齐 1.26）
 - 可选：一套 Prometheus + Grafana 用于展示
 
 ## 安装方式
